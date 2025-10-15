@@ -1,45 +1,22 @@
-#include <sys/socket.h>
-#include <netinet/in.h> // struct sockaddr_in
+/**
+ * @author PhuongNam2408
+ * @file main.c
+ */
+
 #include <string.h>
-#include <arpa/inet.h> // inet_ntoa()
 #include <stdio.h>
-#include <errno.h>
 #include <pthread.h>
 #include <fcntl.h> // open()
 #include <unistd.h> // dup2()
+
+#include "net/connection.h"
+#include "net/listener.h"
+#include "util/log.h"
 
 /*******************************************************************************
  ***************************  Defines / Macros  ********************************
  ******************************************************************************/
 #define HTTP_PORT_DEFAULT (8080)
-#define HTTP_MAX_SOCKET_CONNECTIONS (10)
-
-#define CHECK_STATUS_MINUS_1_LOG_PERROR_RETURN(status, success_msg, error_msg) \
-do {\
-  if (status == -1) {                \
-    fprintf(stderr, "ERROR: %s - %s\n", error_msg, strerror(errno));\
-    return -1;                        \
-  } else {                            \
-    printf("%s\n", success_msg);      \
-  }\
-} while(0);
-
-#define CHECK_STATUS_MINUS_1_PERROR(status, error_msg) \
-do {\
-  if (status == -1) {                \
-    fprintf(stderr, "ERROR: %s - %s\n", error_msg, strerror(errno));\
-  }\
-} while(0);
-
-#define CHECK_STATUS_NOT_EQUAL_0_LOG_PERROR_RETURN(status, success_msg, error_msg) \
-do {\
-  if (status != 0) {                \
-    fprintf(stderr, "ERROR: %s - %s\n", error_msg, strerror(errno));\
-    return -1;                        \
-  } else {                            \
-    printf("%s\n", success_msg);      \
-  }\
-} while(0);
 
 // Struct for storing connection's information
 typedef struct {
@@ -65,7 +42,7 @@ typedef struct {
 static client_info_list_t client_info_list = {
   .num_of_connecting_client = 0,
 };
- /*******************************************************************************
+/*******************************************************************************
  ****************************  Local Function   ********************************
  ******************************************************************************/
 static void hex_dump(char *start_message, char *buff_hex, size_t buff_size)
@@ -132,85 +109,28 @@ static void* client_connection_thread_handler(void *arg)
   }
 }
 
- /*******************************************************************************
+/*******************************************************************************
  **************************   GLOBAL FUNCTIONS   *******************************
  ******************************************************************************/
 int main(void) {
-  int sockfd = -1, status, connfd = -1, log_fd;
-  socklen_t len;
-  struct sockaddr_in server_addr, client_addr;
-  const int enable_reuseaddress = 1;
+  int status, connfd = -1, log_fd;
   int thread_data_list[HTTP_MAX_SOCKET_CONNECTIONS];
 
-  log_fd = open("log.txt", O_CREAT | O_RDWR | O_TRUNC);
-  CHECK_STATUS_MINUS_1_LOG_PERROR_RETURN(log_fd,
-                                         "open log.txt success",
-                                         "open log.txt failed");
-
-  status = dup2(log_fd, 1);
-  CHECK_STATUS_MINUS_1_LOG_PERROR_RETURN(status,
-                                         "dup2 stdout success",
-                                         "dup2 stdout failed");
-  
-  status = close(log_fd);
-  CHECK_STATUS_MINUS_1_LOG_PERROR_RETURN(status,
-                                         "close log_fd success",
-                                         "close log_fd failed");
-  
-  // Create a socket
-  sockfd = socket(AF_INET, SOCK_STREAM, 0);
-  if (sockfd < 0) {
-    printf("Socket creation failed with fd = %d\n", sockfd);
-    return -1;
-  } else {
-    printf("Socket created\n");
-  }
-
-  // Setsockopt for reusing Address and port
-  status = setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &enable_reuseaddress, sizeof(enable_reuseaddress));
-  CHECK_STATUS_MINUS_1_LOG_PERROR_RETURN(status, 
-                                         "setsockopt with SO_REUSEADDR success", 
-                                         "setsockopt with SO_REUSEADDR failed");
-
-  memset(&server_addr, 0, sizeof(server_addr));
-  
-  server_addr.sin_family = AF_INET;
-  server_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-  server_addr.sin_port = htons(HTTP_PORT_DEFAULT);
-
-  status = bind(sockfd, (struct sockaddr *)&server_addr, sizeof(server_addr));
-  CHECK_STATUS_MINUS_1_LOG_PERROR_RETURN(status, 
-                                         "bind success", 
-                                         "bind failed");
-
-  status = listen(sockfd, HTTP_MAX_SOCKET_CONNECTIONS);
-  CHECK_STATUS_MINUS_1_LOG_PERROR_RETURN(status, 
-                                         "listen success", 
-                                         "listen failed");
-
-  printf("Socket is listening at %s:%d ...\n", inet_ntoa(server_addr.sin_addr), HTTP_PORT_DEFAULT);
+  status = log_init();
+  printf("log_init with status = %d\n", status);
 
   while (1) {
-    connfd = accept(sockfd, (struct sockaddr *)&client_addr, &len);
-    if (connfd < 0 || len != sizeof(client_addr)) {
-      printf("Socket accept a new connection failed with connfd = %d with received_len = %u\n", 
-            connfd,
-            len);
-      return -1;
-    } else {
+    status = listener_tcp_open_and_wait_for_conn(HTTP_PORT_DEFAULT, &connfd);
+    if (status == 0 && connfd != -1) {
+      status = connection_handler(connfd);
+      if (status == 0) {
+        // Closing the connection to indicate that the TCP connection alway closes after a GET request.
+        status = listener_tcp_close();
+      }
+    }
+
       int client_index = client_info_list.num_of_connecting_client;
       thread_data_list[client_index] = client_index;
-
-      printf("Socket accepted a new connection with "
-            "connfd = %d, "
-            "received address len = %u, "
-            "client ip address family = %u, "
-            "client ip address = %s:%d\n",
-            connfd,
-            len,
-            client_addr.sin_family,
-            inet_ntoa(client_addr.sin_addr),
-            client_addr.sin_port);
       
       client_info_list.data[client_index].fd = connfd;
       memcpy(&client_info_list.data[client_index].address, &client_addr, sizeof(client_addr));
@@ -224,7 +144,6 @@ int main(void) {
                                                  "Pthread create failed");
 
       client_info_list.num_of_connecting_client++;
-    }
   }
 
   return 0;
